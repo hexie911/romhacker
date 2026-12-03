@@ -13,14 +13,19 @@ jobs:
         run: |
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-34" "build-tools;34.0.0" || true
+      - name: Locate project (unzips project.zip if it was uploaded as a file)
+        run: |
+          S=$(find . -name settings.gradle -not -path './.git/*' | head -1)
+          if [ -z "$S" ]; then
+            Z=$(find . -iname 'project*.zip' -not -path './.git/*' | head -1)
+            if [ -n "$Z" ]; then mkdir -p _proj && unzip -q "$Z" -d _proj; S=$(find _proj -name settings.gradle | head -1); fi
+          fi
+          if [ -z "$S" ]; then echo "::error::No settings.gradle in the repo. Files present:"; find . -not -path './.git/*' -maxdepth 3 | head -50; exit 1; fi
+          echo "APKDIR=$(cd "$(dirname "$S")" && pwd)" >> $GITHUB_ENV
       - uses: gradle/actions/setup-gradle@v4
         with: { gradle-version: '8.9' }
       - name: Build
-        run: |
-          D=$(dirname "$(find . -name settings.gradle -not -path '*/node_modules/*' | head -1)")
-          echo "project dir: $D"
-          cd "$D" && gradle --no-daemon assembleDebug
-          echo "APKDIR=$PWD" >> $GITHUB_ENV
+        run: cd "$APKDIR" && gradle --no-daemon assembleDebug
       - uses: actions/upload-artifact@v4
         with:
           name: SF3Forge-apk
