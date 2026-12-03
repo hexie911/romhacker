@@ -1,0 +1,93 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Change Sheet</title>
+<style>
+:root{--bg:#12141a;--pn:#1c1f29;--tx:#e8eaf0;--mu:#8b91a3;--ac:#ffb020;--ok:#4cc38a;--bad:#ff6b6b;--ln:#2c3040}
+@media(prefers-color-scheme:light){:root{--bg:#f4f5f8;--pn:#fff;--tx:#1a1d26;--mu:#5d6475;--ln:#d9dce5}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--tx);font:15px/1.45 system-ui,sans-serif;padding:12px 16px 60px}
+h1{font-size:20px;margin:4px 0 2px}p.s{color:var(--mu);margin:0 0 12px}
+.card{background:var(--pn);border:1px solid var(--ln);border-radius:12px;padding:12px;margin:10px 0}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+button,label.b{background:var(--ac);color:#111;border:0;border-radius:8px;padding:10px 14px;font:600 14px system-ui;cursor:pointer}
+button.g,label.b.g{background:transparent;color:var(--tx);border:1px solid var(--ln)}
+button:disabled{opacity:.4}
+input[type=file]{display:none}input[type=search],select{background:var(--bg);color:var(--tx);border:1px solid var(--ln);border-radius:8px;padding:9px;font:inherit;min-width:0;flex:1}
+.st{color:var(--mu);font-size:13px}.bad{color:var(--bad)}.ok{color:var(--ok)}
+table{border-collapse:collapse;width:100%;font-size:13px}th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--ln);vertical-align:top}
+th{color:var(--mu);font-weight:600;position:sticky;top:0;background:var(--pn)}
+.wrap{overflow:auto;max-height:60vh}code{font:12px ui-monospace,monospace;word-break:break-all}
+.tag{display:inline-block;border:1px solid var(--ln);border-radius:20px;padding:1px 9px;font-size:12px;color:var(--mu);margin:2px 4px 2px 0;cursor:pointer}
+.tag.on{background:var(--ac);color:#111;border-color:var(--ac)}
+.old{color:var(--bad)}.new{color:var(--ok)}
+</style></head><body>
+<h1>Change Sheet</h1>
+<p class="s">Shows what a modded 3rd Strike ROM changed compared with the original: by character, by kind (sprites, colours, hitboxes, moves, code). Everything stays on this device.</p>
+<div class="card"><div class="row">
+<label class="b">1. Original ROMs<input id="fa" type="file" accept=".zip" multiple></label><span id="sa" class="st">sfiii3nr1.zip + sfiii3.zip</span></div>
+<div class="row" style="margin-top:8px"><label class="b">2. Modded ROMs<input id="fb" type="file" accept=".zip" multiple></label><span id="sb" class="st">your patched sfiii3nr1.zip (+ sfiii3.zip)</span></div>
+<div class="row" style="margin-top:10px"><button id="go" disabled>Compare</button><span id="msg" class="st"></span></div></div>
+<div id="out" hidden>
+<div class="card"><div id="sum"></div><div id="tags" style="margin-top:6px"></div>
+<div class="row" style="margin-top:8px"><input id="q" type="search" placeholder="Search character, kind, offset"><button class="g" id="csv">Export CSV</button><button class="g" id="md">Export Markdown</button></div></div>
+<div class="card wrap"><table><thead><tr><th>Where</th><th>Kind</th><th>What changed</th><th>Offset</th></tr></thead><tbody id="rows"></tbody></table></div>
+</div>
+<script src="../studio/studio_kit/core/zip.js"></script>
+<script src="../studio/studio_kit/core/cps3rom.js"></script>
+<script src="../studio/move_editor/js/schema.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+const CH=['Gill','Alex','Ryu','Yun','Dudley','Necro','Hugo','Ibuki','Elena','Oro','Yang','Ken','Sean','Urien','Akuma','Shin Akuma','Chun-Li','Makoto','Q','Twelve','Remy'];
+const SEC={nmca:['Moves','Normal move list'],dmca:['Moves','Special/command move list'],btca:['Moves','Throw/bait list'],caca:['Moves','Cancel list'],cuca:['Moves','Custom move list'],atca:['Moves','Attack list'],saca:['Moves','Super arts list'],exca:['Moves','Extra move list'],cbca:['Moves','Combo list'],yuca:['Moves','Special list'],stxy:['Moves','Start position'],mvxy:['Moves','Movement'],sernd:['Moves','Sound/effect list'],ovct:['Moves','Override list'],ovix:['Moves','Override index'],rict:['Moves','Rich list'],hiit:['Hitboxes','Collision entry'],boda:['Hitboxes','Body hurtbox'],hana:['Hitboxes','Hand hurtbox'],cata:['Hitboxes','Catch box'],caua:['Hitboxes','Caught box'],atta:['Hitboxes','Attack box'],hosa:['Hitboxes','Push box'],atit:['Hitboxes','Attack info'],prot:['Moves','Projectile/props']};
+const S=Object.values(window).find(x=>x&&x.schemas&&x.bounds);
+const B=S.bounds.map(b=>({c:b[0],s:b[1],a:b[2]-0x6000000,e:b[3]-0x6000000})).sort((x,y)=>x.a-y.a);
+const hx=(n,w)=>n.toString(16).toUpperCase().padStart(w||0,'0');
+let A=null,M=null,rows=[],filt=new Set();
+function pick(inp,st,set){inp.onchange=()=>{const f=[...inp.files];st.textContent=f.map(x=>x.name).join(' + ');set(f);$('go').disabled=!(A&&M)};}
+let FA=null,FB=null;
+pick($('fa'),$('sa'),f=>{FA=f;A=f.length>0});pick($('fb'),$('sb'),f=>{FB=f;M=f.length>0});
+async function load(files){const z={};for(const f of files)z[f.name]=new Uint8Array(await f.arrayBuffer());return Cps3Rom.loadZips(z,{graphics:true})}
+function where(off){let lo=0,hi=B.length;/* linear scan: few hundred */ for(const b of B){if(off>=b.a&&off<b.e)return b}return null}
+function classify(off){
+ const b=where(off);if(b){const t=SEC[b.s]||['Data',b.s];return{who:CH[b.c]||('ID '+b.c),kind:t[0],sub:t[1],b}}
+ if(off>=0x800000&&off<0x800000+0x100000)return{who:'All',kind:'Sprites',sub:'Sprite placement table (cel index)'};
+ if(off>=0x18b148&&off<0x18b148+22*108){const i=Math.floor((off-0x18b148)/108);return{who:CH[i]||'ID '+i,kind:'Character record',sub:'Pointer record (what animation/box lists the fighter uses)'}}
+ if(off<0x180000)return{who:'All',kind:'Code',sub:'Game program'};
+ return{who:'All',kind:'Other data',sub:'Tables/scripts/text'}}
+function runs(a,b,gap){const out=[];let s=-1,l=-1;for(let i=0;i<a.length;i++){if(a[i]!==b[i]){if(s<0)s=i;else if(i-l>gap){out.push([s,l+1]);s=i}l=i}}if(s>=0)out.push([s,l+1]);return out}
+function rect(d,o){return{x:d.getInt16(o),w:d.getInt16(o+2),y:d.getInt16(o+4),h:d.getInt16(o+6)}}
+function describe(c,off,end,a,b){
+ const da=new DataView(a.buffer,a.byteOffset),db=new DataView(b.buffer,b.byteOffset),bd=c.b;
+ const n=end-off;
+ if(bd&&bd.s==='hiit'){const i=Math.floor((off-bd.a)/16),o=bd.a+i*16,f=['body','hurtHand','hurtHandAdd','guardP','guardS','cat','caught','atk','push'];
+  const g=(d)=>[d.getUint16(o),d.getUint16(o+2),d.getUint16(o+4),d.getUint8(o+6),d.getUint8(o+7),d.getUint16(o+8),d.getUint16(o+10),d.getUint16(o+12),d.getUint16(o+14)];
+  const x=g(da),y=g(db),ch=f.map((k,j)=>x[j]!==y[j]?k+' '+x[j]+'→'+y[j]:'').filter(Boolean);return `Collision entry #${i}: `+(ch.join(', ')||'bytes')}
+ if(bd&&['boda','hana','atta','cata','caua','hosa'].includes(bd.s)){const i=Math.floor((off-bd.a)/8),o=bd.a+i*8,x=rect(da,o),y=rect(db,o),ch=['x','w','y','h'].map(k=>x[k]!==y[k]?k+' '+x[k]+'→'+y[k]:'').filter(Boolean);return `${SEC[bd.s][1]} #${i}: `+(ch.join(', ')||'bytes')}
+ if(bd){const w=Math.floor((off-bd.a)/4);return `${n} bytes in ${SEC[bd.s]?SEC[bd.s][1]:bd.s} (item ${w})`}
+ return `${n} bytes changed`}
+function bytes(a,off,e){return [...a.slice(off,Math.min(e,off+8))].map(x=>hx(x,2)).join(' ')+(e-off>8?'…':'')}
+$('go').onclick=async()=>{
+ $('go').disabled=true;rows=[];try{
+ $('msg').textContent='Reading originals…';const ra=await load(FA);$('msg').textContent='Reading modded…';const rb=await load(FB);
+ $('msg').textContent='Comparing…';await new Promise(r=>setTimeout(r,20));
+ const pa=ra.program,pb=rb.program;
+ for(const [s,e] of runs(pa,pb,3)){const c=classify(s),cs=c.b?c.b:null;
+  rows.push({who:c.who,kind:c.kind,sub:c.sub,what:describe(c,s,e,pa,pb),off:'program 0x'+hx(0x6000000+s,8),old:bytes(pa,s,e),nw:bytes(pb,s,e),n:e-s})}
+ const ua=ra.user,ub=rb.user;
+ if(ua&&ub){const bl=0x10000;let cur=null;const blocks=[];
+  for(let o=0;o<Math.min(ua.length,ub.length);o+=bl){let d=0;const end=Math.min(o+bl,ua.length);for(let i=o;i<end;i++)if(ua[i]!==ub[i])d++;if(d){if(cur&&cur.e===o){cur.e=end;cur.d+=d}else{cur={s:o,e:end,d};blocks.push(cur)}}}
+  for(const k of blocks)rows.push({who:'All',kind:'Sprites',sub:'Graphics data',what:`${k.d} bytes changed (sprite pixels / palettes data) in ${((k.e-k.s)/1024)|0} KB`,off:'graphics 0x'+hx(k.s,7),old:'',nw:'',n:k.d});
+  if(ub.length>ua.length)rows.push({who:'All',kind:'Sprites',sub:'Extra graphics bank',what:`${((ub.length-ua.length)/1048576).toFixed(1)} MB added after the original graphics (new characters/sprites)`,off:'graphics 0x'+hx(ua.length,7),old:'',nw:'',n:ub.length-ua.length})}
+ $('msg').textContent='';$('out').hidden=false;filt=new Set();render();
+ }catch(e){$('msg').innerHTML='<span class="bad">'+(e.message||e)+'</span>'}$('go').disabled=false};
+function render(){
+ const cnt={};for(const r of rows){const k=r.who+' · '+r.kind;cnt[k]=(cnt[k]||0)+1}
+ $('sum').innerHTML=`<b>${rows.length}</b> change${rows.length==1?'':'s'}`+(rows.length?'':' <span class="ok">— the ROMs are identical.</span>');
+ $('tags').innerHTML=Object.keys(cnt).sort().map(k=>`<span class="tag${filt.has(k)?' on':''}" data-k="${k}">${k} ${cnt[k]}</span>`).join('');
+ $('tags').querySelectorAll('.tag').forEach(t=>t.onclick=()=>{const k=t.dataset.k;filt.has(k)?filt.delete(k):filt.add(k);render()});
+ const q=$('q').value.toLowerCase(),sh=rows.filter(r=>(!filt.size||filt.has(r.who+' · '+r.kind))&&(!q||(r.who+r.kind+r.sub+r.what+r.off).toLowerCase().includes(q)));
+ $('rows').innerHTML=sh.slice(0,1500).map(r=>`<tr><td>${r.who}</td><td>${r.kind}<br><span class="st">${r.sub}</span></td><td>${r.what}${r.old?`<br><code class="old">${r.old}</code> → <code class="new">${r.nw}</code>`:''}</td><td><code>${r.off}</code></td></tr>`).join('')+(sh.length>1500?`<tr><td colspan=4 class="st">${sh.length-1500} more — narrow with the filter.</td></tr>`:'');
+}
+$('q').oninput=render;
+function save(name,text,type){const b=new Blob([text],{type});const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download=name;document.body.appendChild(a);a.click();a.remove()}
+$('csv').onclick=()=>save('change_sheet.csv',['Character,Kind,Detail,Offset,Old,New'].concat(rows.map(r=>[r.who,r.kind,r.what,r.off,r.old,r.nw].map(x=>'"'+String(x).replace(/"/g,'""')+'"').join(','))).join('\n'),'text/csv');
+$('md').onclick=()=>save('change_sheet.md','# 3rd Strike change sheet\n\n| Character | Kind | Detail | Offset |\n|---|---|---|---|\n'+rows.map(r=>`| ${r.who} | ${r.kind} | ${r.what} | ${r.off} |`).join('\n'),'text/markdown');
+</script></body></html>
